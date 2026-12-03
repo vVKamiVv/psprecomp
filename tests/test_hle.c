@@ -929,6 +929,27 @@ static void test_callbacks(void) {
           (unsigned long long)psp_power_registered());
 }
 
+/* The fixed clock: a constant epoch whichever side of a reset it is set on,
+ * and the libc time calls on virtual time. */
+static void test_fixed_clock(void) {
+    const uint32_t TIME = psp_nid("sceKernelLibcTime");
+    const uint32_t TOD  = psp_nid("sceKernelLibcGettimeofday");
+    const uint32_t tv = 0x08800000u;
+
+    psp_clock_set_fixed(1);                          /* after a reset */
+    const uint64_t v0 = psp_threadman_vtime_us();
+    CHECK(psp_clock_now_us() == 1199145600ull * 1000000ull + v0, "now is the 2008 epoch plus virtual time");
+    psp_threadman_reset();                           /* and before one */
+    CHECK(call(TIME, 0, 0, 0, 0) == 1199145600u, "time() is 2008-01-01 00:00 UTC");
+    psp_threadman_yield();
+    CHECK(call(TOD, tv, 0, 0, 0) == 0, "gettimeofday succeeds");
+    CHECK(psp_read32(tv) == 1199145600u && psp_read32(tv + 4) == psp_threadman_vtime_us(),
+          "gettimeofday follows virtual time, got %u.%06u", psp_read32(tv), psp_read32(tv + 4));
+    CHECK(psp_threadman_vtime_us() > 0, "a yield advances virtual time");
+    psp_clock_set_fixed(0);
+    CHECK(call(TIME, 0, 0, 0, 0) > 1199145600u, "off again, time() is the host's");
+}
+
 int main(void) {
     CHECK(psp_mem_init() == 0, "memory init");
     psp_cpu_reset();
@@ -952,6 +973,7 @@ int main(void) {
     test_unimplemented_logging();
     test_sub_interrupts();
     test_callbacks();
+    test_fixed_clock();
 
     psp_mem_free();
 
