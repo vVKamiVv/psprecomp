@@ -526,8 +526,12 @@ static int read_vertex(uint32_t addr, uint32_t vtype, int tex_off, int col_off,
 
 
 /* PSPRECOMP_TRACE_GE=<frame> logs every primitive drawn during that vblank:
- * what it is, its vertex format, and the texture state it is drawn with. */
+ * what it is, its vertex format, and the texture state it is drawn with. A
+ * host can also trace by its own measure (frames presented, say) through
+ * psp_ge_trace_now. */
+int psp_ge_trace_now;
 static int trace_frame(void) {
+    if (psp_ge_trace_now) return 1;
     static long f = -2;
     if (f == -2) { const char *e = getenv("PSPRECOMP_TRACE_GE"); f = e ? atol(e) : -1; }
     return f >= 0 && (long)psp_display_vblanks() == f;
