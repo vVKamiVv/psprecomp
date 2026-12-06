@@ -101,10 +101,12 @@ What a backend other than software relies on:
 - **VRAM coherence.** Guest reads and writes of VRAM through `psp_read*`,
   `psp_write*`, `psp_mem_read_block` and `psp_mem_write_block`, and GE block
   transfers, reach `vram_access` before they happen; the GE's own accesses
-  during a list do not. Host code that writes VRAM through `psp_mem_ptr` calls
+  during a list do not, except a CLOAD from VRAM, which the GE copies at once
+  and reports as a read first (a palette a GPU backend drew). A texture is read
+  with the primitive: a backend sees its address in `draw` and gets VRAM current
+  itself. Host code that writes VRAM through `psp_mem_ptr` calls
   `psp_render_vram_access()` itself, before the write: a backend may write its
-  own picture into VRAM there first. Not yet covered: the interpreter reading a
-  CLUT or texture from VRAM that a GPU backend has drawn into.
+  own picture into VRAM there first.
 - **Installing one.** `psp_render_use(&backend)` makes a host's backend active;
   `psp_render_select(name)` picks a built-in one.
 
@@ -162,8 +164,6 @@ Interface work still open for a GPU backend:
 
 - **Batched draws**: one call per primitive today. `st->id` lets a backend batch by itself;
   a vertex-range call would save the copying.
-- **GPU-drawn VRAM read by the interpreter**: a CLUT load or texture fetch from VRAM a GPU
-  backend has drawn into is not reported to the backend before the read.
 
 ## The SDL3 + Vulkan backend, when it happens
 

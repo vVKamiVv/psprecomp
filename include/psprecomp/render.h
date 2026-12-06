@@ -205,8 +205,8 @@ typedef struct {
     /* sceDisplaySetFrameBuf: the buffer the PSP now shows. */
     void (*present)(uint32_t addr, uint32_t stride, int fmt);
 
-    /* The CPU is about to read or write VRAM outside the GE: `size` bytes
-     * at `addr`. A backend that keeps pixels elsewhere downloads before a
+    /* The CPU is about to read or write VRAM outside the GE, or the GE to
+     * load a CLUT from it: `size` bytes at `addr`. A backend that keeps pixels elsewhere downloads before a
      * read, and before a write too when it needs VRAM current around it;
      * it uploads what was written later. May be NULL. */
     void (*vram_access)(uint32_t addr, uint32_t size, int write);

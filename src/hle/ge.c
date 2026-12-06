@@ -1570,6 +1570,9 @@ static void walk_list(ge_queue *q) {
         case GE_CBPH:  g_cbp = (g_cbp & 0x00FFFFFFu) | ((arg & 0x0F0000u) << 8); break;
         case GE_CLOAD: {
             const uint32_t n = (arg & 0x3F) * 32u;      /* at most 2016: fits */
+            /* Read now, unlike a texture: a backend that drew the palette (a render
+             * target as a CLUT) puts its picture into VRAM first. */
+            if (n && in_vram(g_cbp)) psp_render_vram_access(g_cbp, n, 0);
             for (uint32_t i = 0; i < n; i++) g_clut[i] = psp_read8(g_cbp + i);
             if (n) {
                 g_ds.clut_load_bytes = (int)n;

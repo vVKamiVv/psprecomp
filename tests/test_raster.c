@@ -1624,7 +1624,7 @@ static void test_ge_features(void) {
 /* What a backend other than software is told: whole transformed primitives
  * with their transform, a state id that changes with the state, the end of
  * each list, the buffer shown, and CPU access to VRAM (the GE's own reads and
- * writes, inside a list, are not reported). */
+ * writes, inside a list, are not reported, but for a CLOAD from VRAM). */
 static struct {
     int draws, finishes, presents, counts[8], behind[8];
     uint32_t ids[8], present_addr, vram_addr, vram_size;
@@ -1723,6 +1723,20 @@ static void test_backend_hooks(void) {
     psp_write16(FB + 66, 0);
     CHECK(g_rec.vram_writes == 1 && g_rec.vram_size == 2, "VRAM write: %d size %u",
           g_rec.vram_writes, g_rec.vram_size);
+    /* A read through a VRAM mirror is reported at the VRAM it shows. */
+    (void)psp_read32(0x04600000u + 128);
+    CHECK(g_rec.vram_reads == 2 && g_rec.vram_addr == FB + 128, "VRAM mirror read: %d at %08X",
+          g_rec.vram_reads, g_rec.vram_addr);
+    /* A CLOAD from VRAM is the GE reading it at once, which is reported (a texture
+     * isn't: the backend reads it with the primitive). */
+    psp_ge_reset();
+    begin_list();
+    cmd(0xB0, 0x100000);                           /* CBP: 0x04100000 */
+    cmd(0xB1, 0x040000);                           /* CBPH: bits 24-27 */
+    cmd(0xC4, 8);                                  /* CLOAD: 8 x 32 bytes */
+    end_list();
+    CHECK(g_rec.vram_reads == 3 && g_rec.vram_addr == 0x04100000u && g_rec.vram_size == 256,
+          "CLOAD from VRAM: %d reads, last at %08X size %u", g_rec.vram_reads, g_rec.vram_addr, g_rec.vram_size);
     psp_render_use(NULL);
     CHECK(strcmp(psp_render_current()->name, "software") == 0, "NULL goes back to software");
 }
