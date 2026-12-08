@@ -519,14 +519,15 @@ uint64_t psp_ge_vertex_count(void)  { return g_ge.vertices; }
  *    and texture coordinates are normalised and scaled by UV scale/offset.
  *    Transformed vertices are lit (four lights, per vertex) and get a depth.
  *    Morphed vertices blend their sets by MW0-7, then skinned ones their
- *    bone matrices. The texture matrix is not done (docs/RENDERER.md, "Not
- *    yet built"); near-plane
- *    clipping is the backend's.
+ *    bone matrices. The texture matrix gives projected texture coordinates;
+ *    patches are tessellated here (docs/RENDERER.md, "Later GE features").
+ *    Near-plane clipping is the backend's.
  *  - Position, normal and texture coordinates as 8- or 16-bit or float;
  *    colour as 8888, the 16-bit formats, or none; 8- or 16-bit indices.
- *  - Textures, CLUTs, the texture function, alpha test, depth test, blending,
- *    clear mode, scissor and region, fog, dithering, culling and the depth
- *    range are decoded into psp_draw_state for the backend.
+ *  - Textures, mip levels, CLUTs, the texture function, alpha test, colour
+ *    test, stencil, depth test, blending, logic ops, write masks, clear mode,
+ *    scissor and region, fog, dithering, culling and the depth range are
+ *    decoded into psp_draw_state for the backend.
  *
  * The point is to close the loop from display list to visible pixels so the
  * rest can be measured against something. Everything omitted is omitted

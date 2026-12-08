@@ -57,8 +57,9 @@ typedef struct {
     /* One assembled primitive, in screen space. Vertices carry a 12.4
      * position, colour and texture coordinates in texels, and for transformed
      * primitives their clip-space and model-space positions; `st` carries the
-     * texture, CLUT, texture function, alpha test, blend, clear, scissor,
-     * fog, dither, depth range and culling state, the transform (`st->xf`,
+     * texture, mip levels, CLUT, texture function, alpha and colour test,
+     * stencil, blend, logic op, write mask, clear, scissor, fog, dither,
+     * depth range and culling state, the transform (`st->xf`,
      * NULL in through mode) and a state id. */
     void (*draw)(int prim, const psp_vertex *v, int count, const psp_draw_state *st);
 

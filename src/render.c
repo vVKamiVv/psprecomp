@@ -10,8 +10,8 @@
  *
  * Per pixel, in PPSSPP's order: depth range; in clear mode only the colour
  * (dithered) and the buffers the clear names; otherwise vertex colour, texture
- * function, alpha test, fog, depth test, blend, dither, write. Stencil, colour
- * test and logic ops are not implemented. Vertex positions are 12.4 fixed
+ * function, alpha test, fog, colour test, stencil and depth test, blend, dither,
+ * logic op, write mask. Vertex positions are 12.4 fixed
  * point, rasterized with PPSSPP's sample points and edge rules.
  */
 

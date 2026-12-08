@@ -89,6 +89,7 @@ transfer.
 - `psp_threadman_frame_wait` returns how many vblanks the wait spanned, and
   `sceDisplayWaitVblank` adds them all to the vblank count.
 - `PSPRECOMP_SPEED_LOG=1` logs each frame's work to stderr.
+
 `tests/test_scheduler.c`
 runs its lifecycle stress in both orders and checks the fixed order's turns
 and times.
