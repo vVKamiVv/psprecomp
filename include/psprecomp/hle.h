@@ -166,6 +166,19 @@ void psp_sas_register(void);
 void psp_sas_reset(void);
 uint64_t psp_sas_frames(void);
 uint64_t psp_sas_nonzero(void);
+/* The reverb a game asks for, made by the host: each voice's effect sends
+ * (SetVolume's last two arguments), summed, go to `fn` as `send`, interleaved
+ * stereo, `frames` at `rate`, on the thread that calls __sceSasCore; `fn` adds
+ * its reverb into `mix` (zeros on entry), which is scaled by the effect volume
+ * (RevEVOL) and added to the dry mix. While the game has no reverb type
+ * (RevType -1) or the wet path off (RevVON), `send` is silence and what `fn`
+ * returns is not heard, but `fn` is still called every frame, so a tail dies
+ * away rather than coming back later; RevVON's dry switch is followed
+ * only with an effect set. NULL, the default: no reverb, the sends dropped and
+ * the dry mix always on, as before. Set it before the game starts, not while
+ * __sceSasCore may run. */
+typedef void (*psp_sas_effect_fn)(const int16_t *send, int16_t *mix, int frames, int rate);
+void psp_sas_set_effect(psp_sas_effect_fn fn);
 
 void psp_io_init(void);
 void psp_io_register(void);

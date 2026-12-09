@@ -115,4 +115,8 @@ code wrote. With one flat backing store and no cache model, they are.
 Two paths: `sceAudio` for raw PCM output, and `sceSas` — a hardware voice mixer
 with 32 channels, ADPCM decoding, ADSR envelopes and a reverb unit. `sceSas` is
 HLE'd as a mixer; the ATRAC3+ codec behind `libatrac3plus.prx` is a separate
-problem and, for most titles, only affects music.
+problem and, for most titles, only affects music. The reverb unit itself is not
+modelled: each voice's effect sends (`SetVolume`'s last two arguments) are mixed
+and handed to a host's effect (`psp_sas_set_effect`), whose return goes through
+the effect volume (`RevEVOL`) into the mix, while the game has a reverb type and
+the wet path on. Without one, the sends are dropped, as before.

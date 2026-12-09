@@ -14,6 +14,7 @@
 #include "crypto/sha1.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int failures;
@@ -47,6 +48,12 @@ static uint32_t call5(uint32_t nid, uint32_t a0, uint32_t a1, uint32_t a2,
      * arrived as 0. */
     psp_cpu.r[PSP_REG_T0] = a4;
     return call(nid, a0, a1, a2, a3);
+}
+
+static uint32_t call6(uint32_t nid, uint32_t a0, uint32_t a1, uint32_t a2,
+                      uint32_t a3, uint32_t a4, uint32_t a5) {
+    psp_cpu.r[PSP_REG_T1] = a5;
+    return call5(nid, a0, a1, a2, a3, a4);
 }
 
 static void test_sha1_vectors(void) {
@@ -606,7 +613,7 @@ static void test_sas_adpcm(void) {
 
     /* sceSasSetVoice(core, voice, addr, size, loop) */
     CHECK(call5(psp_nid("__sceSasSetVoice"), 0, 0, VAG, 16, 0) == 0, "voice set");
-    CHECK(call(psp_nid("__sceSasSetVolume"), 0, 0, 0x1000, 0x1000) == 0, "volume set");
+    CHECK(call6(psp_nid("__sceSasSetVolume"), 0, 0, 0x1000, 0x1000, 0, 0) == 0, "volume set");
     CHECK(call(psp_nid("__sceSasSetPitch"), 0, 0, 0x1000, 0) == 0, "pitch set");
 
     /* Before key-on nothing should be playing. */
@@ -651,6 +658,89 @@ static void test_sas_adpcm(void) {
         uint32_t e = call(psp_nid("__sceSasGetEndFlag"), 0, 0, 0, 0);
         CHECK(((e >> 1) & 1u) == (uint32_t)C[k].want_ended, "%s (end flags 0x%08X)", C[k].what, e);
     }
+}
+
+/* The reverb path: a voice's sends reach the host's effect while the game has a
+ * reverb type and the wet path on; what the effect returns goes through the
+ * effect volume into the mix. The probe returns its send unchanged, so the
+ * output is dry + send * effect volume. Sums, being linear, compare exactly. */
+static int g_fx_calls, g_fx_frames, g_fx_rate, g_fx_sent, g_fx_mix_dirty;
+static void fx_probe(const int16_t *send, int16_t *mix, int frames, int rate) {
+    g_fx_calls++;
+    g_fx_frames = frames;
+    g_fx_rate = rate;
+    for (int i = 0; i < frames * 2; i++) {
+        g_fx_sent |= send[i] != 0;
+        g_fx_mix_dirty |= mix[i] != 0;
+        mix[i] = (int16_t)(mix[i] + send[i]);
+    }
+}
+
+static void sas_out_sums(uint32_t out, int64_t *l, int64_t *r) {
+    *l = *r = 0;
+    for (uint32_t i = 0; i < 64; i++) {
+        *l += (int16_t)psp_read16(out + i * 4);
+        *r += (int16_t)psp_read16(out + i * 4 + 2);
+    }
+}
+
+static void test_sas_effect(void) {
+    psp_sas_reset();
+    const uint32_t VAG = 0x08840000u, OUT = 0x08850000u;
+    psp_write8(VAG + 0, 0x08);
+    psp_write8(VAG + 1, 0x00);
+    for (uint32_t i = 0; i < 14; i++) psp_write8(VAG + 2 + i, 0x7Fu);
+    psp_write8(VAG + 16, 0x00);
+    psp_write8(VAG + 17, 0x07);        /* terminator block */
+    call5(psp_nid("__sceSasInit"), 0, 64, 32, 0, 44100);
+    call5(psp_nid("__sceSasSetVoice"), 0, 0, VAG, 32, 0);
+    /* (core, voice, l, r, effect l, effect r): right half the left; a quarter
+     * of the left's level to the reverb on the left, an eighth on the right. */
+    call6(psp_nid("__sceSasSetVolume"), 0, 0, 0x1000, 0x800, 0x400, 0x200);
+    call(psp_nid("__sceSasSetPitch"), 0, 0, 0x1000, 0);
+
+    /* The dry mix alone, with no effect set. */
+    int64_t dl, dr;
+    call(psp_nid("__sceSasSetKeyOn"), 0, 0, 0, 0);
+    call(psp_nid("__sceSasCore"), 0, OUT, 0, 0);
+    sas_out_sums(OUT, &dl, &dr);
+    CHECK(dl > 200 && llabs(2 * dr - dl) <= 64, "dry sums %lld %lld", (long long)dl, (long long)dr);
+
+    psp_sas_set_effect(fx_probe);
+    /* want = dry part (0 or 1) + the send part, in 1/16ths of the left dry sum:
+     * the left sends 4/16, the right 2/16; the right dry is 8/16. */
+    struct { const char *what; int type, el, er, dry, wet, with_mix; int want_l, want_r; } C[] = {
+        { "type -1 (off): dry only", -1, 0x1000, 0x1000, 1, 1, 0, 16, 8 },
+        { "type 0 (room), full effect volume", 0, 0x1000, 0x1000, 1, 1, 0, 20, 10 },
+        { "effect volume left full, right half", 3, 0x1000, 0x800, 1, 1, 0, 20, 9 },
+        { "wet path off: dry only", 3, 0x1000, 0x1000, 1, 0, 0, 16, 8 },
+        { "effect volume 0: dry only", 3, 0, 0, 1, 1, 0, 16, 8 },
+        { "dry off: the reverb alone", 3, 0x1000, 0x1000, 0, 1, 0, 4, 2 },
+        { "with mix: added to what the buffer held", 3, 0x1000, 0x1000, 1, 1, 1, 20, 10 },
+    };
+    for (unsigned k = 0; k < sizeof C / sizeof C[0]; k++) {
+        call(psp_nid("__sceSasRevType"), 0, (uint32_t)C[k].type, 0, 0);
+        call(psp_nid("__sceSasRevEVOL"), 0, (uint32_t)C[k].el, (uint32_t)C[k].er, 0);
+        call(psp_nid("__sceSasRevVON"), 0, (uint32_t)C[k].dry, (uint32_t)C[k].wet, 0);
+        for (uint32_t i = 0; i < 64; i++) {             /* what CoreWithMix adds to */
+            psp_write16(OUT + i * 4, C[k].with_mix ? 100u : 0u);
+            psp_write16(OUT + i * 4 + 2, C[k].with_mix ? (uint16_t)(int16_t)-50 : 0u);
+        }
+        call(psp_nid("__sceSasSetKeyOn"), 0, 0, 0, 0);
+        g_fx_calls = g_fx_frames = g_fx_rate = g_fx_sent = g_fx_mix_dirty = 0;
+        call(psp_nid(C[k].with_mix ? "__sceSasCoreWithMix" : "__sceSasCore"), 0, OUT, 0, 0);
+        int64_t l, r;
+        sas_out_sums(OUT, &l, &r);
+        if (C[k].with_mix) { l -= 100 * 64; r += 50 * 64; }
+        const int64_t wl = dl * C[k].want_l / 16, wr = dl * C[k].want_r / 16;
+        CHECK(g_fx_calls == 1 && g_fx_frames == 64 && g_fx_rate == 44100, "%s: %d calls, %d frames at %d",
+              C[k].what, g_fx_calls, g_fx_frames, g_fx_rate);
+        CHECK(!g_fx_mix_dirty, "%s: the effect's buffer not zero on entry", C[k].what);
+        CHECK(g_fx_sent == (C[k].type >= 0 && C[k].wet), "%s: sends %s", C[k].what, g_fx_sent ? "sent" : "silent");
+        CHECK(llabs(l - wl) <= 64 && llabs(r - wr) <= 64, "%s: sums %lld %lld, want %lld %lld", C[k].what,
+              (long long)l, (long long)r, (long long)wl, (long long)wr);
+    }
+    psp_sas_set_effect(NULL);
 }
 
 static void test_display(void) {
@@ -969,6 +1059,7 @@ int main(void) {
     test_ge_display_list();
     test_ge_infinite_list();
     test_sas_adpcm();
+    test_sas_effect();
     test_display();
     test_unimplemented_logging();
     test_sub_interrupts();

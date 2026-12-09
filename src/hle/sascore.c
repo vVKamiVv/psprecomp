@@ -53,6 +53,7 @@ typedef struct {
     uint32_t frac;          /* resampling accumulator, 12-bit fraction */
 
     int32_t  vol_l, vol_r;  /* 0x1000 == unity */
+    int32_t  send_l, send_r;/* to the reverb, the same scale */
     int      env_state;
     int32_t  env;           /* 0 .. 0x40000000 */
     int32_t  attack_rate, decay_rate, sustain_level, release_rate;
@@ -69,6 +70,12 @@ static uint32_t  g_output_mode;
 static uint32_t  g_sample_rate = 44100;
 static uint64_t  g_frames_rendered;
 static uint64_t  g_samples_nonzero;
+static int       g_rev_type = -1;       /* RevType: -1 off, 0 room .. 8 pipe */
+static int       g_rev_dry = 1, g_rev_wet = 1;  /* RevVON's switches */
+static int32_t   g_rev_evol_l, g_rev_evol_r;    /* RevEVOL, 0x1000 == unity */
+static psp_sas_effect_fn g_effect;
+
+void psp_sas_set_effect(psp_sas_effect_fn fn) { g_effect = fn; }
 
 void psp_sas_reset(void) {
     memset(g_voice, 0, sizeof g_voice);
@@ -83,6 +90,9 @@ void psp_sas_reset(void) {
     g_sample_rate = 44100;
     g_frames_rendered = 0;
     g_samples_nonzero = 0;
+    g_rev_type = -1;
+    g_rev_dry = g_rev_wet = 1;
+    g_rev_evol_l = g_rev_evol_r = 0;
 }
 
 void psp_sas_init(void) { psp_sas_reset(); }
@@ -94,6 +104,12 @@ static int clamp16(int v) {
     if (v >  32767) return  32767;
     if (v < -32768) return -32768;
     return v;
+}
+
+/* A volume as the firmware takes it: -0x1000 .. 0x1000. */
+static int32_t sas_vol(uint32_t a) {
+    const int32_t v = (int32_t)a;
+    return v > 0x1000 ? 0x1000 : v < -0x1000 ? -0x1000 : v;
 }
 
 /* Decode the 16-byte ADPCM block at the voice's current position into its
@@ -166,10 +182,15 @@ static int32_t step_envelope(sas_voice *v) {
     return v->env;
 }
 
-/* Render `samples` stereo frames, summing every active voice. */
-static void render(int32_t *mix_l, int32_t *mix_r, uint32_t samples) {
+/* Render `samples` stereo frames, summing every active voice; with `send_l`,
+ * each voice's effect send too. */
+static void render(int32_t *mix_l, int32_t *mix_r, int32_t *send_l, int32_t *send_r, uint32_t samples) {
     memset(mix_l, 0, samples * sizeof *mix_l);
     memset(mix_r, 0, samples * sizeof *mix_r);
+    if (send_l) {
+        memset(send_l, 0, samples * sizeof *send_l);
+        memset(send_r, 0, samples * sizeof *send_r);
+    }
 
     for (uint32_t vi = 0; vi < g_max_voices; vi++) {
         sas_voice *v = &g_voice[vi];
@@ -189,6 +210,10 @@ static void render(int32_t *mix_l, int32_t *mix_r, uint32_t samples) {
 
             mix_l[i] += (s * v->vol_l) >> 12;
             mix_r[i] += (s * v->vol_r) >> 12;
+            if (send_l) {
+                send_l[i] += (s * v->send_l) >> 12;
+                send_r[i] += (s * v->send_r) >> 12;
+            }
 
             /* Pitch is a 12-bit fixed-point step: 0x1000 plays at the source
              * rate, 0x2000 an octave up. */
@@ -220,6 +245,7 @@ static void hle_Init(void) {
     g_max_voices  = psp_arg(2);
     g_output_mode = psp_arg(3);
     g_sample_rate = psp_arg(4);
+    if (!g_sample_rate || g_sample_rate > 192000) g_sample_rate = 44100;
     if (!g_grain || g_grain > SAS_MAX_GRAIN) g_grain = 256;
     if (!g_max_voices || g_max_voices > SAS_VOICES) g_max_voices = SAS_VOICES;
     psp_ret(SCE_KERNEL_ERROR_OK);
@@ -251,12 +277,15 @@ static void hle_SetPitch(void) {
 }
 
 static void hle_SetVolume(void) {
-    SAS_LOG("sas: SetVolume v%u l %d r %d\n", psp_arg(1), (int)psp_arg(2), (int)psp_arg(3));
+    SAS_LOG("sas: SetVolume v%u l %d r %d el %d er %d\n", psp_arg(1), (int)psp_arg(2), (int)psp_arg(3),
+            (int)psp_arg(4), (int)psp_arg(5));
     /* (sasCore, voice, l, r, el, er) -- the last two are the reverb sends. */
     sas_voice *v = voice_arg();
     if (!v) { psp_ret(SCE_KERNEL_ERROR_ERROR); return; }
-    v->vol_l = (int32_t)psp_arg(2);
-    v->vol_r = (int32_t)psp_arg(3);
+    v->vol_l = sas_vol(psp_arg(2));
+    v->vol_r = sas_vol(psp_arg(3));
+    v->send_l = sas_vol(psp_arg(4));
+    v->send_r = sas_vol(psp_arg(5));
     psp_ret(SCE_KERNEL_ERROR_OK);
 }
 
@@ -345,12 +374,40 @@ static void hle_GetEnvelopeHeight(void) {
 }
 
 static void mix_to_guest(uint32_t out_addr, int add) {
-    int32_t l[SAS_MAX_GRAIN], r[SAS_MAX_GRAIN];
+    int32_t l[SAS_MAX_GRAIN], r[SAS_MAX_GRAIN], el[SAS_MAX_GRAIN], er[SAS_MAX_GRAIN];
     uint32_t n = g_grain;
-    render(l, r, n);
+    const psp_sas_effect_fn fx = g_effect;
+    /* The game's reverb: a type set and the wet path on. With an effect the dry
+     * path follows RevVON too (a wet-only mix); without one it always sounds. */
+    const int wet = fx && g_rev_type >= 0 && g_rev_type <= 8 && g_rev_wet;
+    render(l, r, wet ? el : NULL, wet ? er : NULL, n);
+
+    int16_t dry[SAS_MAX_GRAIN * 2];
+    const int dry_on = !fx || g_rev_dry;
+    for (uint32_t i = 0; i < n; i++) {
+        dry[i * 2] = dry_on ? (int16_t)clamp16(l[i]) : 0;
+        dry[i * 2 + 1] = dry_on ? (int16_t)clamp16(r[i]) : 0;
+    }
+    if (fx) {
+        /* The sends through the effect, every frame (silence while the game's
+         * reverb is off, so a tail dies away rather than waiting); its return
+         * through the effect volume, as the PSP's, so a fade fades the tail. */
+        int16_t send[SAS_MAX_GRAIN * 2], ret[SAS_MAX_GRAIN * 2];
+        for (uint32_t i = 0; i < n; i++) {
+            send[i * 2] = wet ? (int16_t)clamp16(el[i]) : 0;
+            send[i * 2 + 1] = wet ? (int16_t)clamp16(er[i]) : 0;
+        }
+        memset(ret, 0, n * 2 * sizeof *ret);
+        fx(send, ret, (int)n, (int)g_sample_rate);
+        if (wet)
+            for (uint32_t i = 0; i < n; i++) {
+                dry[i * 2] = (int16_t)clamp16(dry[i * 2] + (int)(((int64_t)ret[i * 2] * g_rev_evol_l) >> 12));
+                dry[i * 2 + 1] = (int16_t)clamp16(dry[i * 2 + 1] + (int)(((int64_t)ret[i * 2 + 1] * g_rev_evol_r) >> 12));
+            }
+    }
 
     for (uint32_t i = 0; i < n; i++) {
-        int32_t sl = clamp16(l[i]), sr = clamp16(r[i]);
+        int32_t sl = dry[i * 2], sr = dry[i * 2 + 1];
         if (add) {
             sl = clamp16(sl + (int16_t)psp_read16(out_addr + i * 4));
             sr = clamp16(sr + (int16_t)psp_read16(out_addr + i * 4 + 2));
@@ -382,9 +439,33 @@ static void hle_CoreWithMix(void) {
     psp_ret(SCE_KERNEL_ERROR_OK);
 }
 
-/* Reverb and noise: accepted and recorded so a game's setup sequence completes.
- * The dry mix is what carries the music and effects; reverb is a refinement. */
+/* Noise and the reverb's own delay and feedback: accepted so a game's setup
+ * sequence completes. The reverb's type, effect volume and wet switch are kept:
+ * with a host's effect (psp_sas_set_effect) they say when and how loud. */
 static void hle_accept(void) { psp_ret(SCE_KERNEL_ERROR_OK); }
+
+static void hle_RevType(void) {
+    /* (sasCore, type) */
+    SAS_LOG("sas: RevType %d\n", (int)psp_arg(1));
+    g_rev_type = (int)psp_arg(1);
+    psp_ret(SCE_KERNEL_ERROR_OK);
+}
+
+static void hle_RevEVOL(void) {
+    /* (sasCore, left, right), 0x1000 == unity */
+    SAS_LOG("sas: RevEVOL %d %d\n", (int)psp_arg(1), (int)psp_arg(2));
+    g_rev_evol_l = sas_vol(psp_arg(1));
+    g_rev_evol_r = sas_vol(psp_arg(2));
+    psp_ret(SCE_KERNEL_ERROR_OK);
+}
+
+static void hle_RevVON(void) {
+    /* (sasCore, dry, wet) */
+    SAS_LOG("sas: RevVON dry %d wet %d\n", (int)psp_arg(1), (int)psp_arg(2));
+    g_rev_dry = psp_arg(1) != 0;
+    g_rev_wet = psp_arg(2) != 0;
+    psp_ret(SCE_KERNEL_ERROR_OK);
+}
 
 void psp_sas_register(void) {
     psp_hle_register(0x42778A9F, "sceSasCore", "__sceSasInit",              hle_Init);
@@ -404,8 +485,8 @@ void psp_sas_register(void) {
     psp_hle_register(0x2C8E6AB3, "sceSasCore", "__sceSasGetPauseFlag",      hle_GetPauseFlag);
     psp_hle_register(0x74AE582A, "sceSasCore", "__sceSasGetEnvelopeHeight", hle_GetEnvelopeHeight);
     psp_hle_register(0xB7660A23, "sceSasCore", "__sceSasSetNoise",          hle_accept);
-    psp_hle_register(0x33D4AB37, "sceSasCore", "__sceSasRevType",           hle_accept);
+    psp_hle_register(0x33D4AB37, "sceSasCore", "__sceSasRevType",           hle_RevType);
     psp_hle_register(0x267A6DD2, "sceSasCore", "__sceSasRevParam",          hle_accept);
-    psp_hle_register(0xD5A229C9, "sceSasCore", "__sceSasRevEVOL",           hle_accept);
-    psp_hle_register(0xF983B186, "sceSasCore", "__sceSasRevVON",            hle_accept);
+    psp_hle_register(0xD5A229C9, "sceSasCore", "__sceSasRevEVOL",           hle_RevEVOL);
+    psp_hle_register(0xF983B186, "sceSasCore", "__sceSasRevVON",            hle_RevVON);
 }
