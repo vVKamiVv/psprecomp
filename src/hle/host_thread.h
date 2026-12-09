@@ -20,7 +20,13 @@ static void host_thread_error(void) {
 #include <process.h>
 #include <mmsystem.h>
 
+/* MSVC's spelling; clang and GCC targeting MinGW ignore __declspec(thread) (a warning, then one variable shared by
+ * every thread), so they get C11's. */
+#ifdef _MSC_VER
 #define HOST_TLS __declspec(thread)
+#else
+#define HOST_TLS _Thread_local
+#endif
 typedef HANDLE host_thread;
 typedef SRWLOCK host_mutex;
 typedef CONDITION_VARIABLE host_cond;
