@@ -150,6 +150,11 @@ static void test_memory(void) {
     (void)psp_read32(PSP_VRAM_BASE + PSP_VRAM_SIZE - 2);
     CHECK(psp_mem_bad_access == before + 1, "straddling read is rejected");
 
+    /* A size so large that offset + size wraps past 2^32 straddles the end too. */
+    CHECK(!psp_mem_ptr(PSP_RAM_BASE + 16, 0xFFFFFFF8u), "RAM: a wrapping size is rejected");
+    CHECK(!psp_mem_ptr(PSP_VRAM_BASE + 16, 0xFFFFFFF8u), "VRAM: a wrapping size is rejected");
+    CHECK(!psp_mem_ptr(PSP_SCRATCH_BASE + 16, 0xFFFFFFF8u), "scratchpad: a wrapping size is rejected");
+
     psp_mem_free();
 }
 
